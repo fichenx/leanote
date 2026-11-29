@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"io/ioutil"
 	"os"
 	"time"
 
+	"github.com/leanote/leanote/app/service"
 	"github.com/revel/revel"
 	"gopkg.in/mgo.v2/bson"
 )
@@ -135,6 +137,185 @@ func (c ApiBackup) MongoImport() revel.Result {
 		return c.RenderJSON(backupRe(false, err.Error(), nil))
 	}
 	return c.RenderJSON(backupRe(true, "ok", nil))
+}
+
+// ---------- 异步任务: 详细进度 (网页版轮询) ----------
+
+// 将上传的文件保存到临时路径
+func (c ApiBackup) saveUpload() (string, revel.Result) {
+	files := c.Params.Files["file"]
+	if len(files) == 0 {
+		return "", c.RenderJSON(backupRe(false, "noFile", nil))
+	}
+	src, err := files[0].Open()
+	if err != nil {
+		return "", c.RenderJSON(backupRe(false, "noFile", nil))
+	}
+	defer src.Close()
+	tmp, err := ioutil.TempFile("", "leanote-upload-*")
+	if err != nil {
+		return "", c.RenderJSON(backupRe(false, err.Error(), nil))
+	}
+	tmpPath := tmp.Name()
+	if _, err = tmp.ReadFrom(src); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return "", c.RenderJSON(backupRe(false, err.Error(), nil))
+	}
+	tmp.Close()
+	return tmpPath, nil
+}
+
+// 加载属于当前用户的任务
+func (c ApiBackup) loadJob() (*service.Job, revel.Result) {
+	id := c.Params.Query.Get("jobId")
+	job := service.GetJob(id)
+	if job == nil {
+		return nil, c.RenderJSON(backupRe(false, "jobNotFound", nil))
+	}
+	if job.UserId != c.getUserId() {
+		return nil, c.RenderJSON(backupRe(false, "noPerm", nil))
+	}
+	return job, nil
+}
+
+// GET/POST /api/backup/exportStart  异步导出完整备份包
+func (c ApiBackup) ExportStart() revel.Result {
+	userId := c.getUserId()
+	if userId == "" || !bson.IsObjectIdHex(userId) {
+		return c.RenderJSON(backupRe(false, "notLogin", nil))
+	}
+	job := service.NewJob(userId, "backup-export")
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				job.MarkError(fmt.Errorf("panic: %v", r))
+			}
+		}()
+		p, err := backupService.ExportZipWithJob(userId, job)
+		if err != nil {
+			if p != "" {
+				os.Remove(p)
+			}
+			job.MarkError(err)
+			return
+		}
+		name := "leanote-backup-" + time.Now().Format("20060102-150405") + ".zip"
+		job.MarkDone(p, name, nil)
+		service.ScheduleCleanup(job, 10*time.Minute)
+	}()
+	return c.RenderJSON(backupRe(true, "ok", map[string]string{"jobId": job.Id}))
+}
+
+// POST /api/backup/importStart  异步从 zip 恢复
+func (c ApiBackup) ImportStart() revel.Result {
+	userId := c.getUserId()
+	if userId == "" || !bson.IsObjectIdHex(userId) {
+		return c.RenderJSON(backupRe(false, "notLogin", nil))
+	}
+	tmpPath, rj := c.saveUpload()
+	if rj != nil {
+		return rj
+	}
+	job := service.NewJob(userId, "backup-import")
+	go func() {
+		defer os.Remove(tmpPath)
+		defer func() {
+			if r := recover(); r != nil {
+				job.MarkError(fmt.Errorf("panic: %v", r))
+			}
+		}()
+		res, err := backupService.ImportZipWithJob(userId, tmpPath, job)
+		if err != nil {
+			job.MarkError(err)
+			return
+		}
+		job.MarkDone("", "", res)
+	}()
+	return c.RenderJSON(backupRe(true, "ok", map[string]string{"jobId": job.Id}))
+}
+
+// GET/POST /api/backup/exportLeanoteStart  导出单个 .leanote (与移动端互通)
+func (c ApiBackup) ExportLeanoteStart() revel.Result {
+	userId := c.getUserId()
+	if userId == "" || !bson.IsObjectIdHex(userId) {
+		return c.RenderJSON(backupRe(false, "notLogin", nil))
+	}
+	job := service.NewJob(userId, "leanote-export")
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				job.MarkError(fmt.Errorf("panic: %v", r))
+			}
+		}()
+		p, err := backupService.ExportLeanote(userId, job)
+		if err != nil {
+			if p != "" {
+				os.Remove(p)
+			}
+			job.MarkError(err)
+			return
+		}
+		name := "leanote-notes-" + time.Now().Format("20060102-150405") + ".leanote"
+		job.MarkDone(p, name, nil)
+		service.ScheduleCleanup(job, 10*time.Minute)
+	}()
+	return c.RenderJSON(backupRe(true, "ok", map[string]string{"jobId": job.Id}))
+}
+
+// POST /api/backup/importLeanoteStart  从 .leanote 导入
+func (c ApiBackup) ImportLeanoteStart() revel.Result {
+	userId := c.getUserId()
+	if userId == "" || !bson.IsObjectIdHex(userId) {
+		return c.RenderJSON(backupRe(false, "notLogin", nil))
+	}
+	tmpPath, rj := c.saveUpload()
+	if rj != nil {
+		return rj
+	}
+	job := service.NewJob(userId, "leanote-import")
+	go func() {
+		defer os.Remove(tmpPath)
+		defer func() {
+			if r := recover(); r != nil {
+				job.MarkError(fmt.Errorf("panic: %v", r))
+			}
+		}()
+		res, err := backupService.ImportLeanote(userId, tmpPath, job)
+		if err != nil {
+			job.MarkError(err)
+			return
+		}
+		job.MarkDone("", "", res)
+	}()
+	return c.RenderJSON(backupRe(true, "ok", map[string]string{"jobId": job.Id}))
+}
+
+// GET /api/backup/progress?jobId=  轮询任务进度
+func (c ApiBackup) Progress() revel.Result {
+	job, rj := c.loadJob()
+	if rj != nil {
+		return rj
+	}
+	return c.RenderJSON(backupRe(true, "ok", job))
+}
+
+// GET /api/backup/download?jobId=  下载任务生成的文件
+func (c ApiBackup) Download() revel.Result {
+	job, rj := c.loadJob()
+	if rj != nil {
+		return rj
+	}
+	if !job.Done || job.Stage == service.StageError || job.FilePath == "" {
+		return c.RenderJSON(backupRe(false, "notReady", nil))
+	}
+	f, err := os.Open(job.FilePath)
+	if err != nil {
+		return c.RenderJSON(backupRe(false, err.Error(), nil))
+	}
+	// 下载完成后清理文件与任务记录
+	service.ScheduleCleanup(job, 60*time.Second)
+	return c.RenderBinary(f, job.FileName, revel.Attachment, time.Now())
 }
 
 func (c ApiBackup) isAdmin() bool {

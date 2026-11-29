@@ -128,6 +128,10 @@ func zipAddBytes(zw *zip.Writer, zipPath string, data []byte) error {
 
 // 导出全部数据, 返回生成的 zip 临时文件路径
 func (this *BackupService) ExportZip(userId string) (string, error) {
+	return this.exportZip(userId, nil)
+}
+
+func (this *BackupService) exportZip(userId string, job *Job) (string, error) {
 	uid := bson.ObjectIdHex(userId)
 	manifest := BackupManifest{
 		Format:     BackupFormat,
@@ -142,6 +146,7 @@ func (this *BackupService) ExportZip(userId string) (string, error) {
 		manifest.Email = u.Email
 	}
 
+	jobUpdate(job, StageNotebooks, "正在收集笔记本...", 0, 0)
 	// 笔记本(含已删除标记, 以便原样恢复)
 	notebooks := []info.Notebook{}
 	db.Notebooks.Find(bson.M{"UserId": uid}).Sort("Seq").All(&notebooks)
@@ -173,7 +178,8 @@ func (this *BackupService) ExportZip(userId string) (string, error) {
 			contents[nc.NoteId.Hex()] = nc.Content
 		}
 	}
-	for _, n := range notes {
+	jobUpdate(job, StageNotes, "正在导出笔记", 0, len(notes))
+	for i, n := range notes {
 		manifest.Notes = append(manifest.Notes, BackupNote{
 			NoteId:      n.NoteId.Hex(),
 			NotebookId:  n.NotebookId.Hex(),
@@ -186,6 +192,7 @@ func (this *BackupService) ExportZip(userId string) (string, error) {
 			CreatedTime: n.CreatedTime,
 			UpdatedTime: n.UpdatedTime,
 		})
+		jobUpdate(job, StageNotes, "正在导出笔记: "+n.Title, i+1, len(notes))
 	}
 
 	// 图片
@@ -240,6 +247,7 @@ func (this *BackupService) ExportZip(userId string) (string, error) {
 	zw := zip.NewWriter(raw)
 
 	// 先用占位写入, 最后再写清单(这样清单里的 zipPath 一定是准确的)
+	jobUpdate(job, StageFiles, "正在打包图片与附件", 0, len(manifest.Files))
 	for i, bf := range manifest.Files {
 		var disk string
 		if bf.Kind == "image" {
@@ -257,7 +265,7 @@ func (this *BackupService) ExportZip(userId string) (string, error) {
 				}
 			}
 		}
-		_ = i
+		jobUpdate(job, StageFiles, "正在打包图片与附件", i+1, len(manifest.Files))
 		if disk == "" {
 			manifest.Files[i].ZipPath = ""
 			continue
@@ -317,6 +325,10 @@ type BackupImportResult struct {
 
 // 从上传的 zip 恢复全部数据
 func (this *BackupService) ImportZip(userId, uploadPath string) (*BackupImportResult, error) {
+	return this.importZip(userId, uploadPath, nil)
+}
+
+func (this *BackupService) importZip(userId, uploadPath string, job *Job) (*BackupImportResult, error) {
 	zr, err := zip.OpenReader(uploadPath)
 	if err != nil {
 		return nil, err
@@ -348,6 +360,7 @@ func (this *BackupService) ImportZip(userId, uploadPath string) (*BackupImportRe
 	uid := bson.ObjectIdHex(userId)
 	res := &BackupImportResult{}
 
+	jobUpdate(job, StageNotebooks, "正在创建笔记本...", 0, len(manifest.Notebooks))
 	// 1. 笔记本, 按层级顺序创建
 	old2newNb := map[string]bson.ObjectId{}
 	pending := append([]BackupNotebook{}, manifest.Notebooks...)
@@ -411,7 +424,9 @@ func (this *BackupService) ImportZip(userId, uploadPath string) (*BackupImportRe
 	if err := os.MkdirAll(filepath.Join(revel.BasePath, "files"), 0755); err != nil {
 		return nil, err
 	}
-	for _, bf := range manifest.Files {
+	jobUpdate(job, StageFiles, "正在恢复图片与附件", 0, len(manifest.Files))
+	for i, bf := range manifest.Files {
+		jobUpdate(job, StageFiles, "正在恢复图片与附件", i+1, len(manifest.Files))
 		if bf.ZipPath == "" {
 			continue
 		}
@@ -471,7 +486,9 @@ func (this *BackupService) ImportZip(userId, uploadPath string) (*BackupImportRe
 
 	// 3. 笔记
 	noteIdMap := map[string]bson.ObjectId{}
-	for _, bn := range manifest.Notes {
+	jobUpdate(job, StageNotes, "正在恢复笔记", 0, len(manifest.Notes))
+	for i, bn := range manifest.Notes {
+		jobUpdate(job, StageNotes, "正在恢复笔记: "+bn.Title, i+1, len(manifest.Notes))
 		nbId := defaultNotebookId
 		if id, ok := old2newNb[bn.NotebookId]; ok {
 			nbId = id
