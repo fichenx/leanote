@@ -148,6 +148,13 @@ a:hover {
   -webkit-app-region: drag; /* -webkit-app-region: no-drag; */
 }
 
+/* 头部仅作为桌面壳的窗口拖动区；内部控件必须排除，
+   否则支持拖动区的浏览器（CEF/无边框壳，如雨见 PC 版）会把整条头部当作
+   窗口拖动区，导致头部所有链接和按钮无法点击 */
+#header * {
+  -webkit-app-region: no-drag;
+}
+
 #logo {
   line-height: 50px;//@headerHeight;
   box-sizing: content-box;

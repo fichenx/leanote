@@ -702,6 +702,11 @@ a:hover {
   -webkit-app-region: drag;
   /* -webkit-app-region: no-drag; */
 }
+/* 头部仅作为桌面壳的窗口拖动区；内部控件必须排除，
+   否则支持拖动区的浏览器（CEF/无边框壳，如雨见 PC 版）会导致头部所有链接无法点击 */
+#header * {
+  -webkit-app-region: no-drag;
+}
 #header a {
   color: #cccccc;
 }
@@ -2788,6 +2793,11 @@ a.raw:hover {
   /* 还不知 */
   -webkit-app-region: drag;
   /* -webkit-app-region: no-drag; */
+}
+/* 头部仅作为桌面壳的窗口拖动区；内部控件必须排除，
+   否则支持拖动区的浏览器（CEF/无边框壳，如雨见 PC 版）会导致头部所有链接无法点击 */
+#header * {
+  -webkit-app-region: no-drag;
 }
 #header a {
   color: #ccc;
