@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/base64"
 	"encoding/json"
+	"io/ioutil"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -127,7 +128,7 @@ func (this *BackupService) ExportLeanote(userId string, job *Job) (string, error
 				if !ok || im.Path == "" {
 					continue
 				}
-				raw, err := os.ReadFile(filepath.Join(revel.BasePath, filepath.FromSlash(im.Path)))
+				raw, err := ioutil.ReadFile(filepath.Join(revel.BasePath, filepath.FromSlash(im.Path)))
 				if err != nil {
 					continue
 				}
@@ -160,7 +161,7 @@ func (this *BackupService) ExportLeanote(userId string, job *Job) (string, error
 	if err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp("", "leanote-export-*.leanote")
+	f, err := ioutil.TempFile("", "leanote-export-*.leanote")
 	if err != nil {
 		return "", err
 	}
@@ -186,7 +187,7 @@ func (this *BackupService) ImportLeanote(userId, uploadPath string, job *Job) (*
 	uid := bson.ObjectIdHex(userId)
 	res := &BackupImportResult{}
 
-	data, err := os.ReadFile(uploadPath)
+	data, err := ioutil.ReadFile(uploadPath)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +253,7 @@ func (this *BackupService) ImportLeanote(userId, uploadPath string, job *Job) (*
 			}
 			name := newId.Hex() + ext
 			abs := filepath.Join(absDir, name)
-			if werr := os.WriteFile(abs, raw, 0644); werr != nil {
+			if werr := ioutil.WriteFile(abs, raw, 0644); werr != nil {
 				continue
 			}
 			img := info.File{
